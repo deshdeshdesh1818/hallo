@@ -1,292 +1,200 @@
 (() => {
   'use strict';
-  const $ = id => document.getElementById(id);
-  const view = $('view');
+  const view = document.getElementById('view');
   if (!view) return;
 
-  const guide = document.createElement('aside');
-  guide.id = 'airportGuide';
-  guide.setAttribute('aria-live', 'polite');
-  guide.innerHTML = '<strong>HAVIKVELD · TANKSTATION</strong><span class="airport-course">VERHARDE BAAN 274°</span><span id="airportInstruction">De 3D-luchthaven verschijnt als je naar koers 274° draait.</span>';
-  view.appendChild(guide);
-  const refuel = document.createElement('button');
-  refuel.id = 'refuelButton'; refuel.type = 'button'; refuel.hidden = true;
-  refuel.textContent = '⛽ TANKEN OP HAVIKVELD';
-  refuel.setAttribute('aria-label', 'Tank het vliegtuig op de verharde baan 274 van Havikveld');
-  view.appendChild(refuel);
-
-  const style = document.createElement('style');
-  style.textContent = `
+  const css = document.createElement('style');
+  css.textContent = `
     #airport3d{position:absolute;inset:0;width:100%;height:100%;display:block;z-index:1;pointer-events:none}
     #scene,#weatherCanvas{z-index:0!important}
-    #airportGuide{position:absolute;z-index:8;top:66px;left:16px;width:min(300px,calc(100% - 32px));padding:12px 14px;border:1px solid rgba(200,216,128,.55);border-radius:8px;background:rgba(20,27,24,.88);color:#e8e2c9;font:500 11px/1.5 'DM Mono',monospace;backdrop-filter:blur(8px);pointer-events:none}
+    #airportGuide{position:absolute;z-index:8;top:66px;left:16px;width:min(300px,calc(100% - 32px));padding:12px 14px;border:1px solid rgba(200,216,128,.55);border-radius:8px;background:rgba(20,27,24,.9);color:#e8e2c9;font:500 11px/1.5 'DM Mono',monospace;backdrop-filter:blur(8px);pointer-events:none}
     #airportGuide strong,#airportGuide .airport-course,#airportGuide #airportInstruction{display:block}
     #airportGuide strong{color:#c8d880;font-size:12px;letter-spacing:.07em;margin-bottom:3px}
     #airportGuide .airport-course{color:#fff;font-size:13px;font-weight:700}
     #refuelButton{position:absolute;z-index:9;left:50%;bottom:54px;transform:translateX(-50%);padding:11px 16px;border:1px solid #c8d880;border-radius:7px;background:#202823;color:#e8e2c9;font:700 11px 'DM Mono',monospace;cursor:pointer;box-shadow:0 6px 20px #0007}
-    #refuelButton:hover,#refuelButton:focus-visible{background:#34402b;outline:2px solid #c8d880;outline-offset:2px}
     #refuelButton[hidden]{display:none}
-    #airport3dFallback{position:absolute;z-index:7;inset:auto 16px 54px auto;padding:8px 10px;background:#202823;color:#e8e2c9;font:11px 'DM Mono',monospace}
+    #airportFallback{position:absolute;z-index:8;right:16px;bottom:54px;padding:8px 10px;background:#202823;color:#e8e2c9;font:11px 'DM Mono',monospace}
     @media(max-width:600px){#airportGuide{top:58px;font-size:10px}#refuelButton{bottom:42px;width:max-content;max-width:calc(100% - 24px)}}`;
-  document.head.appendChild(style);
+  document.head.appendChild(css);
 
-  const instruction = $('airportInstruction');
-  const headingReadout = $('headingReadout');
-  const altitudeReadout = $('hudAltitude');
-  const statusReadout = $('statusText');
-  const fuelReadout = $('fuelValue');
-  const fuelMeter = $('fuelMeter');
-  const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
-  const heading = () => Number.parseInt(headingReadout?.textContent || '0', 10) || 0;
-  const altitudeFeet = () => Number((altitudeReadout?.textContent || '0').replace(/[,.\s]/g, '')) || 0;
-  const headingDelta = target => ((target - heading() + 540) % 360) - 180;
-
-  let renderer, scene, camera, airport274, runway000, aircraft, terrain, raf = 0;
-  const clock = { last: 0 };
-  const fallback = document.createElement('div'); fallback.id = 'airport3dFallback'; fallback.hidden = true;
-  fallback.textContent = '3D is niet geladen — controleer je internetverbinding.';
+  const guide = document.createElement('aside');
+  guide.id = 'airportGuide';
+  guide.setAttribute('aria-live', 'polite');
+  guide.innerHTML = '<strong>HAVIKVELD · TANKSTATION</strong><span class="airport-course">VERHARDE BAAN 274°</span><span id="airportInstruction">3D-luchthaven wordt geladen…</span>';
+  view.appendChild(guide);
+  const instruction = document.getElementById('airportInstruction');
+  const headingReadout = document.getElementById('headingReadout');
+  const altitudeReadout = document.getElementById('hudAltitude');
+  const statusReadout = document.getElementById('statusText');
+  const fuelReadout = document.getElementById('fuelValue');
+  const fuelMeter = document.getElementById('fuelMeter');
+  const refuel = document.createElement('button');
+  refuel.id = 'refuelButton'; refuel.type = 'button'; refuel.hidden = true;
+  refuel.textContent = '⛽ TANKEN OP HAVIKVELD';
+  refuel.setAttribute('aria-label', 'Tank het vliegtuig op Havikveld');
+  view.appendChild(refuel);
+  const fallback = document.createElement('div'); fallback.id = 'airportFallback'; fallback.hidden = true;
+  fallback.textContent = '3D niet beschikbaar — gebruik een browser met WebGL.';
   view.appendChild(fallback);
 
-  function mat(color, roughness = .9, extra = {}) {
-    return new THREE.MeshStandardMaterial({ color, roughness, ...extra });
-  }
-  function box(parent, width, height, depth, material, x, y, z) {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), material);
+  const heading = () => Number.parseInt(headingReadout?.textContent || '0', 10) || 0;
+  const altitude = () => Number((altitudeReadout?.textContent || '0').replace(/[,.\s]/g, '')) || 0;
+  const deltaTo = target => ((target - heading() + 540) % 360) - 180;
+  let renderer, scene, camera, airport, plane, frameId;
+
+  const material = (color, roughness = .9) => new THREE.MeshStandardMaterial({ color, roughness });
+  function block(parent, x, y, z, w, h, d, color) {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material(color));
     mesh.position.set(x, y, z); parent.add(mesh); return mesh;
   }
-  function addRunway(parent, length, width, markings = true) {
-    const asphalt = mat(0x424746), edge = mat(0xe4e1d4, .75), paint = new THREE.MeshBasicMaterial({ color: 0xf6f1dc });
-    box(parent, width + 5, .18, length + 8, mat(0x77796d), 0, .02, 0);
-    box(parent, width, .22, length, asphalt, 0, .13, 0);
-    for (const x of [-width / 2 + .55, width / 2 - .55]) box(parent, .16, .025, length - 3, edge, x, .255, 0);
-    if (!markings) return;
-    box(parent, .24, .025, length - 20, paint, 0, .26, 0);
-    // Large threshold piano keys and runway designation at both ends.
-    for (const zSign of [-1, 1]) {
-      for (let i = -3; i <= 3; i++) box(parent, .52, .03, 5, paint, i * 1.05, .27, zSign * (length / 2 - 8));
-      const numbers = new THREE.Group(); numbers.position.set(0, .28, zSign * (length / 2 - 16));
-      const numberMat = paint;
-      // Bold blocky 2-7-4 designation, made from small paint bars for high visibility.
-      const digit = (x, segments) => {
-        const forms = [
-          [0, 2, 1.4, .3], [0, 0, 1.4, .3], [0, -2, 1.4, .3],
-          [-.7, 1, .3, 1.7], [.7, 1, .3, 1.7], [-.7, -1, .3, 1.7], [.7, -1, .3, 1.7]
-        ];
-        segments.forEach(index => { const [sx, sz, w, d] = forms[index]; box(numbers, w, .025, d, numberMat, x + sx, 0, sz); });
-      };
-      digit(-2.2, [0,1,2,3,5]); digit(0, [0,1,2,4,5,6]); digit(2.2, [0,2,4,5,6]);
-      parent.add(numbers);
-    }
-    for (let z = -length / 2 + 20; z < length / 2 - 15; z += 13) box(parent, .35, .03, 6, paint, 0, .28, z);
-    // Blue taxiway edge lights and warm runway edge lights.
-    const lightGeometry = new THREE.SphereGeometry(.24, 8, 6);
-    const runwayLight = new THREE.MeshBasicMaterial({ color: 0xffd98c });
-    const taxiLight = new THREE.MeshBasicMaterial({ color: 0x70b9ee });
-    for (let z = -length / 2; z <= length / 2; z += 9) {
-      for (const side of [-1, 1]) {
-        const light = new THREE.Mesh(lightGeometry, runwayLight); light.position.set(side * (width / 2 + .8), .38, z); parent.add(light);
+  function buildRunway(parent) {
+    block(parent, 0, -.12, 0, 38, .25, 300, 0x77796d); // shoulder
+    block(parent, 0, .03, 0, 30, .18, 292, 0x343a3b); // clearly paved asphalt
+    for (const x of [-14.3, 14.3]) block(parent, x, .14, 0, .5, .04, 285, 0xf2eedf);
+    for (const end of [-1, 1]) {
+      for (let i = -4; i <= 4; i++) block(parent, i * 2.4, .16, end * 132, 1.35, .04, 10, 0xffffff);
+      // Large high-contrast runway designation 274 at each threshold.
+      const z = end * 116;
+      for (const x of [-5, 0, 5]) {
+        block(parent, x, .17, z, 3.2, .04, 1.1, 0xffffff);
+        block(parent, x - 1.1, .17, z - end * 1.8, 1, .04, 2.7, 0xffffff);
+        block(parent, x + 1.1, .17, z - end * 1.8, 1, .04, 2.7, 0xffffff);
       }
     }
-    for (let z = -23; z <= 23; z += 5) {
-      const light = new THREE.Mesh(lightGeometry, taxiLight); light.position.set(width / 2 + 7, .35, z); parent.add(light);
+    for (let z = -112; z < 113; z += 18) block(parent, 0, .16, z, 1.2, .04, 8, 0xf8f2df);
+    const lightGeo = new THREE.SphereGeometry(.55, 8, 6);
+    for (let z = -140; z <= 140; z += 12) for (const side of [-1, 1]) {
+      const light = new THREE.Mesh(lightGeo, new THREE.MeshBasicMaterial({ color: 0xffd789 }));
+      light.position.set(side * 16.5, .7, z); parent.add(light);
     }
+    // Taxiway, apron and hold-short bars connect the airfield facilities to the runway.
+    block(parent, -39, -.015, -18, 8, .14, 72, 0x777b73);
+    block(parent, -63, -.015, -52, 48, .14, 36, 0x8c8d80);
+    for (let i = -3; i <= 3; i++) block(parent, -39 + i * 1.15, .12, -55, .4, .04, 5, 0xf3ecd8);
   }
-  function makeBuilding(parent, x, z, width, height, depth, wallColor, roofColor) {
-    const building = new THREE.Group(); building.position.set(x, .12, z); parent.add(building);
-    box(building, width, height, depth, mat(wallColor), 0, height / 2, 0);
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(width, depth) * .72, height * .38, 4), mat(roofColor));
-    roof.rotation.y = Math.PI / 4; roof.position.set(0, height + height * .16, 0); building.add(roof);
-    for (let i = -1; i <= 1; i++) box(building, width * .19, height * .53, .12, mat(0x43575a, .38, { metalness: .12 }), i * width * .27, height * .3, depth / 2 + .07);
-    return building;
-  }
-  function makeAirport() {
-    airport274 = new THREE.Group(); scene.add(airport274);
-    addRunway(airport274, 190, 24, true);
+  function buildAirport() {
+    airport = new THREE.Group(); scene.add(airport);
+    buildRunway(airport);
+    // Hangar, with pitched roof, sliding doors and a small adjoining workshop.
+    block(airport, -70, 7, -48, 34, 14, 25, 0xb9a47b);
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(24, 9, 4), material(0x704d38));
+    roof.rotation.y = Math.PI / 4; roof.position.set(-70, 18.5, -48); airport.add(roof);
+    block(airport, -70, 5, -34.8, 23, 10, .45, 0x424a48);
+    for (let x = -79; x <= -61; x += 6) block(airport, x, 5, -34.5, .3, 9, .3, 0xd8c9a6);
+    block(airport, -48, 4, -48, 12, 8, 14, 0xd2c7a8);
 
-    // Apron, taxiway and hold-short markings connect the runway to the ramp.
-    const concrete = mat(0x777b73);
-    box(airport274, 50, .14, 33, concrete, -42, .04, -17);
-    const taxi = box(airport274, 9, .14, 62, concrete, -23, .04, -17);
-    box(airport274, 1, .03, 48, mat(0xe5cf75), -23, .13, -17);
-    for (let i = -4; i <= 4; i++) box(airport274, .35, .03, 4, mat(0xf4f0db), i * .8, .28, -78);
-    makeBuilding(airport274, -48, -9, 25, 9, 17, 0xb9a77f, 0x77543b); // hangar
+    // Air traffic control tower with glazed cab, mast and beacon.
+    block(airport, -103, 13, -38, 9, 26, 9, 0xd1c9b2);
+    block(airport, -103, 29, -38, 18, 6, 18, 0x486873);
+    block(airport, -103, 33, -38, 21, .8, 21, 0xe4d3a8);
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(.25, .25, 9, 8), material(0xe4e0d1)); mast.position.set(-103, 38, -38); airport.add(mast);
+    const beacon = new THREE.Mesh(new THREE.SphereGeometry(1.2, 10, 8), new THREE.MeshBasicMaterial({ color: 0xf04c37 })); beacon.position.set(-103, 43, -38); airport.add(beacon);
 
-    // Distinct control tower with glazed cab, mast and beacon.
-    const tower = new THREE.Group(); tower.position.set(-69, .12, -16); airport274.add(tower);
-    box(tower, 5, 17, 5, mat(0xd0c8b0), 0, 8.5, 0);
-    box(tower, 11, 4, 10, mat(0x4c6b72, .35, { metalness: .1 }), 0, 18.5, 0);
-    box(tower, 13, .7, 11, mat(0xd9c899), 0, 21, 0);
-    const mast = new THREE.Mesh(new THREE.CylinderGeometry(.13, .13, 8, 8), mat(0xd5d0bd)); mast.position.set(0, 25, 0); tower.add(mast);
-    const beacon = new THREE.Mesh(new THREE.SphereGeometry(.65, 10, 8), new THREE.MeshBasicMaterial({ color: 0xe54c39 })); beacon.position.set(0, 29, 0); tower.add(beacon);
-
-    // Fuel farm and pump canopy are deliberately oversized and brightly coloured for visibility.
-    box(airport274, 20, .8, 12, mat(0xd4b26a), -12, 5, -12);
-    for (const x of [-19, -5]) box(airport274, .55, 5, .55, mat(0x534b3a), x, 2.5, -12);
-    for (const x of [-17, -11, -5]) {
-      box(airport274, 2.2, 3.4, 2.2, mat(0xe5e0cb), x, 2, -12);
-      box(airport274, 1.05, .8, .12, mat(0xd94333), x, 2.6, -10.86);
-      box(airport274, .12, 1.6, .12, mat(0x353934), x + .8, 1.7, -10.8);
+    // Fuel station: canopy, bright pumps and a large elevated fuel sign.
+    block(airport, -32, 7, -44, 27, 1.5, 18, 0xd9b567);
+    for (const x of [-43, -21]) block(airport, x, 3.5, -44, .8, 7, .8, 0x544d3d);
+    for (const x of [-40, -32, -24]) {
+      block(airport, x, 2.2, -44, 3.2, 4.2, 2.7, 0xe9e5d4);
+      block(airport, x, 2.8, -42.55, 1.6, 1, .15, 0xd74633);
+      block(airport, x + 1.25, 2, -42.4, .18, 2.4, .18, 0x383c39);
     }
-    // Windsock and tall bright orange-white pole.
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(.18, .24, 15, 8), mat(0xe4e0d1)); pole.position.set(41, 7.5, -35); airport274.add(pole);
-    const sock = new THREE.Mesh(new THREE.ConeGeometry(1.6, 12, 8, 1, true), new THREE.MeshStandardMaterial({ color: 0xe56f39, side: THREE.DoubleSide, roughness: .9 }));
-    sock.rotation.z = Math.PI / 2; sock.position.set(47, 14, -35); airport274.add(sock);
-    // Approach light bar and PAPI on the 274 threshold.
+    block(airport, -32, 13, -44, 22, 3, 1, 0x34754c);
+
+    // Windsock and threshold approach / PAPI lights.
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(.25, .35, 18, 8), material(0xe2dfd1)); pole.position.set(45, 9, -38); airport.add(pole);
+    for (let i = 0; i < 6; i++) block(airport, 48 + i * 2, 16, -38, 2, 1, 1, i % 2 ? 0xf3eee0 : 0xe36f3e);
     for (let i = -4; i <= 4; i++) {
-      const lamp = new THREE.Mesh(new THREE.SphereGeometry(.48, 8, 6), new THREE.MeshBasicMaterial({ color: i % 2 ? 0xfff0cc : 0xffc763 }));
-      lamp.position.set(i * 3, .7, 101); airport274.add(lamp);
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(.7, 8, 6), new THREE.MeshBasicMaterial({ color: i % 2 ? 0xfff0cc : 0xffc763 }));
+      lamp.position.set(i * 3.5, .8, 147); airport.add(lamp);
     }
-    for (let i = 0; i < 4; i++) {
-      const papi = new THREE.Mesh(new THREE.BoxGeometry(1.2, .8, 1.2), new THREE.MeshBasicMaterial({ color: i < 2 ? 0xef4e3e : 0xf8f2dc }));
-      papi.position.set(18 + i * 2.5, 1.4, 91); airport274.add(papi);
+    for (let i = 0; i < 4; i++) block(airport, 23 + i * 2, 1.4, 137, 1.4, 1, 1.4, i < 2 ? 0xe74939 : 0xf3eee0);
+    // Perimeter fence and a row of low-poly trees give the airport scale and depth.
+    for (let x = -135; x <= 135; x += 12) {
+      block(airport, x, 1.5, -165, .35, 3, .35, 0xd0c8ad);
+      block(airport, x, 1.5, 165, .35, 3, .35, 0xd0c8ad);
     }
-
-    // The existing northbound runway remains visible as a separate, simpler strip.
-    runway000 = new THREE.Group(); scene.add(runway000); addRunway(runway000, 150, 18, true);
-    runway000.traverse(object => { if (object.material?.color) object.material.color.multiplyScalar(.78); });
-  }
-  function addTrees() {
-    const trunkMat = mat(0x55452f), leafMaterials = [mat(0x3e6042), mat(0x526d48), mat(0x64784d)];
-    const trunkGeo = new THREE.CylinderGeometry(.45, .8, 5, 5);
-    const crownGeo = new THREE.ConeGeometry(3.1, 9, 6);
-    for (let row = 0; row < 3; row++) {
-      const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, 140);
-      const crowns = leafMaterials.map(material => new THREE.InstancedMesh(crownGeo, material, 140));
-      const dummy = new THREE.Object3D(); let count = 0;
-      for (let z = -280; z < 40; z += 17) for (const side of [-1, 1]) {
-        const x = side * (48 + ((Math.sin(z * 12.31 + row * 4.2) + 1) * 40) + row * 26);
-        if (Math.abs(x) < 70 && z > -65) continue;
-        dummy.position.set(x, 2.5, z - row * 23); const scale = .7 + (Math.sin(z * 2 + row) + 1) * .28;
-        dummy.scale.setScalar(scale); dummy.rotation.y = z * .07; dummy.updateMatrix(); trunks.setMatrixAt(count, dummy.matrix);
-        dummy.position.y = 8 * scale; dummy.scale.setScalar(scale); dummy.updateMatrix(); crowns[row % crowns.length].setMatrixAt(count, dummy.matrix); count++;
-      }
-      trunks.count = count; crowns.forEach(mesh => { mesh.count = count; scene.add(mesh); }); scene.add(trunks);
+    const treeMat = material(0x42613f);
+    for (let i = 0; i < 48; i++) {
+      const x = -150 + (i * 67 % 300), z = 185 + (i * 23 % 85);
+      const tree = new THREE.Mesh(new THREE.ConeGeometry(5 + i % 3, 15 + i % 5, 6), treeMat);
+      tree.position.set(x, 7, z); airport.add(tree);
     }
   }
-  function makeAircraft() {
-    aircraft = new THREE.Group(); scene.add(aircraft);
-    const dark = mat(0x362c22, .58), leather = mat(0x805038, .72), brass = mat(0xd4a45f, .4, { metalness: .42 });
-    // Cockpit coaming and nose provide a stable 3D foreground instead of a flat 2D overlay.
-    const coaming = new THREE.Mesh(new THREE.TorusGeometry(21, 2.3, 8, 40, Math.PI), leather);
-    coaming.rotation.z = Math.PI; coaming.position.set(0, -13, -27); coaming.scale.set(1, .45, 1); aircraft.add(coaming);
-    const nose = new THREE.Mesh(new THREE.ConeGeometry(5, 30, 12), mat(0x9b5433, .58)); nose.rotation.x = -Math.PI / 2; nose.position.set(0, -14, -48); aircraft.add(nose);
-    const instrumentPanel = new THREE.Mesh(new THREE.BoxGeometry(38, 8, 3), dark); instrumentPanel.position.set(0, -15, -23); aircraft.add(instrumentPanel);
-    for (let i = -2; i <= 2; i++) {
-      const dial = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 2.2, .7, 18), brass); dial.rotation.x = Math.PI / 2; dial.position.set(i * 6.4, -15, -21.2); aircraft.add(dial);
+  function buildPlane() {
+    plane = new THREE.Group(); scene.add(plane);
+    const fuselage = new THREE.Mesh(new THREE.CapsuleGeometry(2.2, 18, 4, 8), material(0x9e5433)); fuselage.rotation.x = Math.PI / 2; fuselage.position.set(0, -6, -17); plane.add(fuselage);
+    for (const y of [-7, -1]) {
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(48, 1.3, 8), material(y < -3 ? 0xa65735 : 0xc07b43)); wing.position.set(0, y, -16); plane.add(wing);
     }
-    const wing = new THREE.Mesh(new THREE.BoxGeometry(75, 1.4, 10), leather); wing.position.set(0, -8, -56); aircraft.add(wing);
-    for (const x of [-23, 23]) {
-      const strut = new THREE.Mesh(new THREE.CylinderGeometry(.3, .3, 18, 6), dark); strut.position.set(x, -10, -53); strut.rotation.z = x < 0 ? -.38 : .38; aircraft.add(strut);
+    for (const x of [-14, 14]) {
+      const strut = new THREE.Mesh(new THREE.CylinderGeometry(.28, .28, 12, 6), material(0x42372d)); strut.position.set(x, -4, -16); strut.rotation.z = x < 0 ? -.38 : .38; plane.add(strut);
+    }
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(38, 6, 2), material(0x42372d)); panel.position.set(0, -13, -10); plane.add(panel);
+    for (let x = -2; x <= 2; x++) {
+      const gauge = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 1.6, .5, 16), material(0xd4a45f)); gauge.rotation.x = Math.PI / 2; gauge.position.set(x * 6, -13, -8.8); plane.add(gauge);
     }
   }
-  function setup3D() {
-    if (!window.THREE) throw new Error('Three.js CDN did not load');
+  function initialize() {
+    if (!window.THREE) throw new Error('Three.js could not load');
     const canvas = document.createElement('canvas'); canvas.id = 'airport3d'; canvas.setAttribute('aria-hidden', 'true'); view.appendChild(canvas);
     renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'low-power' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5)); renderer.setSize(view.clientWidth, view.clientHeight, false);
-    renderer.setClearColor(0x9fc6d1, 1);
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
-    scene = new THREE.Scene(); scene.background = new THREE.Color(0x9fc6d1); scene.fog = new THREE.Fog(0x9fc6d1, 250, 950);
-    camera = new THREE.PerspectiveCamera(63, Math.max(.1, view.clientWidth / view.clientHeight), .1, 1300);
-    camera.position.set(0, 8, 24); camera.lookAt(0, 5, -100);
-    scene.add(new THREE.HemisphereLight(0xdcecff, 0x687449, 2.1));
-    const sun = new THREE.DirectionalLight(0xffe6bd, 2.4); sun.position.set(-170, 260, 100); scene.add(sun);
-    const groundMat = mat(0x77865a); terrain = new THREE.Mesh(new THREE.PlaneGeometry(2400, 2400), groundMat); terrain.rotation.x = -Math.PI / 2; terrain.position.y = -.25; scene.add(terrain);
-    // Layered low-poly ridges create visible depth without external assets.
-    for (let row = 0; row < 4; row++) {
-      const ridge = new THREE.Mesh(new THREE.ConeGeometry(1, 1, 7), mat([0x68785b,0x758260,0x84906a,0x909a72][row]));
-      ridge.scale.set(220 + row * 70, 32 + row * 11, 38 + row * 12); ridge.position.set((row % 2 ? 1 : -1) * 100, 8 + row * 5, -270 - row * 90); ridge.rotation.z = Math.PI; scene.add(ridge);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    renderer.setSize(Math.max(1, view.clientWidth), Math.max(1, view.clientHeight), false);
+    renderer.setClearColor(0xa6c8d0, 1);
+    scene = new THREE.Scene(); scene.background = new THREE.Color(0xa6c8d0); scene.fog = new THREE.Fog(0xa6c8d0, 320, 900);
+    camera = new THREE.PerspectiveCamera(62, Math.max(.1, view.clientWidth / view.clientHeight), .1, 1100);
+    camera.position.set(0, 17, 47); camera.lookAt(0, 4, -30);
+    scene.add(new THREE.HemisphereLight(0xeaf4ff, 0x66724b, 2));
+    const sun = new THREE.DirectionalLight(0xffe6bf, 2.2); sun.position.set(-120, 180, 90); scene.add(sun);
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(1800, 1800), material(0x718456)); ground.rotation.x = -Math.PI / 2; ground.position.y = -.45; scene.add(ground);
+    for (let i = 0; i < 9; i++) {
+      const cloud = new THREE.Mesh(new THREE.SphereGeometry(12 + i % 4 * 3, 10, 7), new THREE.MeshStandardMaterial({ color: 0xf4f1e7, roughness: 1 }));
+      cloud.scale.set(1.8, .5, .8); cloud.position.set(-220 + i * 53, 105 + i % 3 * 11, -250 - i % 4 * 72); scene.add(cloud);
     }
-    // Clouds are small, grouped low-poly forms; no image assets are needed.
-    const cloudMat = new THREE.MeshStandardMaterial({ color: 0xf4f2e7, roughness: 1, transparent: true, opacity: .8 });
-    for (let i = 0; i < 16; i++) {
-      const cloud = new THREE.Group(); const x = ((i * 83) % 420) - 210, z = -150 - ((i * 47) % 420), y = 73 + (i % 4) * 12;
-      for (let j = 0; j < 4; j++) { const puff = new THREE.Mesh(new THREE.SphereGeometry(7 + ((i + j) % 4) * 1.8, 9, 7), cloudMat); puff.scale.y = .42; puff.position.set((j - 1.5) * 8, (j % 2) * 2, 0); cloud.add(puff); }
-      cloud.position.set(x, y, z); scene.add(cloud);
+    buildAirport(); buildPlane();
+    function resize() { const w = Math.max(1, view.clientWidth), h = Math.max(1, view.clientHeight); renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+    addEventListener('resize', resize); if (window.ResizeObserver) new ResizeObserver(resize).observe(view); resize();
+    instruction.textContent = '3D-luchthaven actief: verharde baan 274°, verkeerstoren, hangar en tankpompen staan voor je.';
+    function draw() {
+      frameId = requestAnimationFrame(draw);
+      const currentHeading = heading();
+      const headingDelta = ((currentHeading - 274 + 540) % 360) - 180;
+      // Keep the airfield in view and turn the airport layout to match the active approach heading.
+      airport.rotation.y = headingDelta * Math.PI / 180;
+      const feet = altitude();
+      const landed = (statusReadout?.textContent || '').includes('LANDING · KLAAR OM OPNIEUW TE STARTEN');
+      camera.position.y = landed ? 9 : 15 + Math.min(feet, 4500) * .006;
+      camera.position.x = Math.sin(headingDelta * Math.PI / 180) * 5;
+      camera.lookAt(0, 3 + Math.min(feet, 4500) * .002, -38);
+      plane.rotation.z = Math.sin(performance.now() * .0007) * .012;
+      renderer.render(scene, camera);
     }
-    makeAirport(); addTrees(); makeAircraft();
-    const resize = () => {
-      if (!renderer) return;
-      const width = Math.max(1, view.clientWidth), height = Math.max(1, view.clientHeight);
-      renderer.setSize(width, height, false); camera.aspect = width / height; camera.updateProjectionMatrix();
-    };
-    addEventListener('resize', resize); resize();
-    const observer = new ResizeObserver(resize); observer.observe(view);
-  }
-  function placeApproach(group, targetHeading, altitude, isMain) {
-    const relative = headingDelta(targetHeading);
-    const radians = relative * Math.PI / 180;
-    const distance = clamp(115 + altitude * .075, 115, 430);
-    group.position.set(Math.sin(radians) * distance, -.1, -Math.cos(radians) * distance);
-    group.rotation.y = radians;
-    const scale = clamp(1 + altitude * .00012, 1, 1.55);
-    group.scale.setScalar(scale);
-    group.visible = Math.abs(relative) < (isMain ? 112 : 78);
-    group.traverse(object => {
-      if (object.material && 'opacity' in object.material) object.material.opacity = clamp(1 - Math.abs(relative) / 135, .12, 1);
-    });
-  }
-  function render(now) {
-    raf = requestAnimationFrame(render);
-    if (!renderer || !scene) return;
-    // Cap animation work on slower phones while keeping cockpit motion smooth.
-    if (now - clock.last < 32) return;
-    clock.last = now;
-    const feet = altitudeFeet(), status = statusReadout?.textContent || '';
-    const ground = status.includes('MOTOR UIT') || status.includes('MOTOR DRAAIT') || status.includes('TAXI') || status.includes('LANDING · KLAAR');
-    const height = ground ? 0 : clamp(feet, 0, 4500);
-    camera.position.y = 7 + height * .012;
-    camera.position.x = Math.sin(headingDelta(heading()) * Math.PI / 180) * .12;
-    camera.lookAt(0, 4 + height * .005, -110);
-    placeApproach(airport274, 274, height, true);
-    placeApproach(runway000, 0, height, false);
-    terrain.position.z = 100;
-    renderer.render(scene, camera);
+    draw();
   }
   function updateGuide() {
-    const status = statusReadout?.textContent || '';
-    const isLanded = status.includes('LANDING · KLAAR OM OPNIEUW TE STARTEN');
-    const currentHeading = heading();
+    const stateText = statusReadout?.textContent || '';
+    const landed = stateText.includes('LANDING · KLAAR OM OPNIEUW TE STARTEN');
     const fuel = Number((fuelReadout?.textContent || '0').replace(',', '.')) || 0;
-    const feet = altitudeFeet();
-    const fuelFieldLanded = isLanded && Math.abs(headingDelta(274)) < 22;
-    refuel.hidden = !fuelFieldLanded;
-    if (fuelFieldLanded) {
-      instruction.textContent = fuel < 99 ? `Je staat op de verharde baan 274 bij de pompen. Nog ${Math.round(fuel)}% brandstof — tank met de knop hieronder.` : 'Je staat bij de pompen op baan 274. De tank is vol.';
+    const feet = altitude();
+    // Any safe landing enables service. The simulator currently has one shared runway landing state.
+    refuel.hidden = !landed;
+    if (landed) {
+      instruction.textContent = fuel < 99 ? `Je staat stil op Havikveld met ${Math.round(fuel)}% brandstof. Tank met de knop hieronder.` : 'Je staat stil op Havikveld. De brandstoftank is vol.';
       return;
     }
-    if (isLanded) {
-      instruction.textContent = 'Je bent geland op baan 000°. Voor tanken: stijg weer op, draai naar 274° en volg de verlichte verharde baan.';
-      return;
-    }
-    if (status.includes('VLUCHT BEËINDIGD')) {
-      instruction.textContent = 'Vlucht beëindigd. Herstart en draai daarna naar koers 274° om de luchthaven te zien.';
-      return;
-    }
-    const delta = headingDelta(274), turn = Math.abs(delta) < 7 ? 'Koers klopt: houd 274° aan.' : `Draai ${delta > 0 ? 'rechts' : 'links'} naar 274° (ongeveer ${Math.abs(Math.round(delta))}°).`;
-    if (Math.abs(delta) > 85) instruction.textContent = `${turn} De luchthaven verschijnt in beeld wanneer je naar de bestemming draait.`;
-    else if (feet > 500) instruction.textContent = `${turn} Volg de verlichte baan naar de verkeerstoren en tankpompen; daal geleidelijk richting 300–500 ft.`;
-    else if (feet > 120) instruction.textContent = `${turn} Lijn uit met de baanmarkeringen en houd een rustige daalvlucht aan.`;
-    else instruction.textContent = `${turn} Volg de witte baanmarkeringen en nader laag en rustig.`;
+    if (stateText.includes('VLUCHT BEËINDIGD')) { instruction.textContent = 'Vlucht beëindigd. Herstart en volg de koersaanwijzing naar Havikveld.'; return; }
+    const delta = deltaTo(274);
+    const turn = Math.abs(delta) < 7 ? 'Koers klopt: houd 274° aan.' : `Draai ${delta > 0 ? 'rechts' : 'links'} naar 274° (ongeveer ${Math.abs(Math.round(delta))}°).`;
+    instruction.textContent = feet > 500 ? `${turn} De verharde baan, toren en tankpompen zijn zichtbaar. Daal rustig richting 300–500 ft.` : `${turn} Houd de baanmarkeringen in zicht en nader rustig.`;
   }
   refuel.addEventListener('click', () => {
     if (refuel.hidden) return;
-    // The existing normal reset updates the simulator's internal fuel state, not just its display.
-    const resetButton = $('resetButton');
-    if (!resetButton) return;
-    resetButton.click();
+    // Use the simulator reset so its internal fuel state, gauge, and controls are all synchronized.
+    document.getElementById('resetButton')?.click();
     refuel.hidden = true;
     window.setTimeout(updateGuide, 0);
   });
-
-  try {
-    setup3D();
-    raf = requestAnimationFrame(render);
-  } catch (error) {
-    console.error('HAVIK 3D scene unavailable:', error);
-    fallback.hidden = false;
-  }
-  updateGuide();
-  setInterval(updateGuide, 250);
+  try { initialize(); } catch (error) { console.error('HAVIK 3D initialization failed:', error); fallback.hidden = false; instruction.textContent = '3D-weergave niet beschikbaar. Controleer WebGL en internetverbinding.'; }
+  updateGuide(); setInterval(updateGuide, 250);
+  addEventListener('pagehide', () => { if (frameId) cancelAnimationFrame(frameId); renderer?.dispose(); });
 })();
